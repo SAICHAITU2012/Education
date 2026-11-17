@@ -1,4 +1,4 @@
-import { index, jsonb, pgTable, text, timestamp } from 'drizzle-orm/pg-core';
+import { index, integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 
 /**
  * Abhyas schema v1 (M2 chunk 1): teachers + attempt records.
@@ -33,3 +33,32 @@ export const attemptRecords = pgTable(
   },
   (t) => [index('attempt_records_teacher_created_idx').on(t.teacherId, t.clientCreatedAt)],
 );
+
+/**
+ * Auth state (M2-C2). Append-only OTP history: one row per request so the
+ * per-phone cooldown/window caps are plain SQL counts; verification always
+ * uses the newest row and consumes it on success. Codes live only as hashes.
+ */
+export const authOtps = pgTable(
+  'auth_otps',
+  {
+    id: serial('id').primaryKey(),
+    phone: text('phone').notNull(),
+    codeHash: text('code_hash').notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [index('auth_otps_phone_created_idx').on(t.phone, t.createdAt)],
+);
+
+/**
+ * One phone → one pseudonymous teacher id. Deliberately FK-free: auth mints
+ * the teacher id before the rehearsal profile exists (the client PUTs the
+ * profile immediately after first verify).
+ */
+export const teacherPhones = pgTable('teacher_phones', {
+  phone: text('phone').primaryKey(),
+  teacherId: text('teacher_id').notNull(),
+  linkedAt: timestamp('linked_at', { withTimezone: true }).notNull().defaultNow(),
+});

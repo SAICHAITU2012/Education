@@ -8,12 +8,17 @@ evidence, not dates**. Implementation backlogs live under each milestone —
 see [09-technical-debt.md](09-technical-debt.md) for the current one.
 
 **Status: M0 complete ✅ · M1 executed ✅ (2026-11-06, 9 commits `ca8558c…12c0a91`;
-pushed to GitHub `SAICHAITU2012/Education`, CI green) · **M2 started — chunk 1
-(database layer) done 2026-11-17**: `StorageAdapter` seam + PostgreSQL driver
-behind `STORE_DRIVER`, Drizzle migrations, transactional record+state write,
-JSON importer (`npm run import:pg`), 86 tests + calibration gate PASS, E2E
-verified against a real Postgres (health, cohort, full rehearsal, export,
-delete cascade) · Next M2 chunks: auth → tenancy → privacy → AI cost ledger.**
+pushed to GitHub `SAICHAITU2012/Education`, CI green) · **M2 underway —
+chunk 1 (database layer) done 2026-11-17 `fe35bf1`**: `StorageAdapter` +
+PostgreSQL driver behind `STORE_DRIVER`, Drizzle migrations, transactional
+record+state write, JSON importer · **chunk 1.5 security triage done
+2026-11-17 `cb1de37`** (TD-22: prod tree = 1 high, mitigated; dev chain
+documented; no secrets in history) · **chunk 2 (authentication) done
+2026-11-17**: `AUTH_MODE=uuid|otp` — phone-OTP → dependency-free HS256 JWT,
+ownership gates on every sensitive route, OTP anti-abuse (cooldown / window
+caps / lockout / replay-consume), 18 new tests (104 total), calibration gate
+PASS, live E2E on Postgres · Next: C3 tenancy → C4 privacy → C5 cost ledger →
+TD-21 precompiled image. Client login UI (PWA) lands with M5.**
 
 ---
 

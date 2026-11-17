@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { emptyTeacherState } from '../src/core/progression.js';
 import type { AttemptRecord, TeacherState } from '../src/core/types.js';
 import { PgStore } from '../src/server/pg/store.js';
+import { PgAuthStore } from '../src/server/auth/pg/store.js';
+import { hashOtp } from '../src/server/auth/otp.js';
 
 /**
  * Postgres integration tests for the M2 storage layer.
@@ -158,5 +160,78 @@ suite('PgStore (Postgres integration)', () => {
     expect(await store.hasRecord('pg_a_1')).toBe(false);
     expect(await store.countRecords()).toBe(2);
     expect(await store.countTeachers()).toBe(1);
+  });
+});
+
+suite('PgAuthStore (Postgres integration)', () => {
+  let auth: PgAuthStore;
+
+  beforeAll(async () => {
+    auth = await PgAuthStore.create(DATABASE_URL!);
+    await auth.close(); // recreate with a fresh pool after the migration warm-up
+    auth = await PgAuthStore.create(DATABASE_URL!);
+    await rawWipeAuth();
+  });
+
+  async function rawWipeAuth(): Promise<void> {
+    const sql = postgres(DATABASE_URL!, { max: 1 });
+    await sql`DELETE FROM auth_otps`;
+    await sql`DELETE FROM teacher_phones`;
+    await sql.end({ timeout: 2 });
+  }
+
+  afterAll(async () => {
+    await rawWipeAuth();
+    await auth.close();
+  });
+
+  const phone = '+919876501234';
+  const T0 = 1_737_000_000_000; // fixed clock
+
+  it('request → verify → resolve rounds a login through SQL', async () => {
+    expect((await auth.requestOtp(phone, hashOtp('654321'), T0)).ok).toBe(true);
+    expect(await auth.verifyOtp(phone, hashOtp('000000'), T0 + 10_000)).toBe('invalid');
+    expect(await auth.verifyOtp(phone, hashOtp('654321'), T0 + 20_000)).toBe('ok');
+    // consumed — replay is dead
+    expect(await auth.verifyOtp(phone, hashOtp('654321'), T0 + 30_000)).toBe('invalid');
+  });
+
+  it('enforces cooldown and window caps in SQL', async () => {
+    const p = '+919876501235';
+    expect((await auth.requestOtp(p, hashOtp('111111'), T0)).ok).toBe(true);
+    const denied = await auth.requestOtp(p, hashOtp('222222'), T0 + 1_000);
+    expect(denied.ok).toBe(false);
+    expect(denied.reason).toBe('cooldown');
+    // window cap: 3 more requests inside the window → rate_limited
+    let last: { ok: boolean; reason?: string } = { ok: true };
+    for (let i = 0; i < 3; i++) {
+      last = await auth.requestOtp(p, hashOtp(String(333330 + i)), T0 + 60_000 * (i + 1));
+    }
+    expect(last.ok).toBe(false);
+    expect(last.reason).toBe('rate_limited');
+  });
+
+  it('locks after max wrong attempts and expires past the TTL', async () => {
+    const p = '+919876501236';
+    await auth.requestOtp(p, hashOtp('999999'), T0);
+    let result = '';
+    for (let i = 0; i < 5; i++) {
+      result = await auth.verifyOtp(p, hashOtp('000000'), T0 + 1_000 * (i + 1));
+    }
+    expect(result).toBe('locked');
+    // record consumed by the lock → even the right code is gone
+    expect(await auth.verifyOtp(p, hashOtp('999999'), T0 + 10_000)).toBe('invalid');
+
+    const p2 = '+919876501237';
+    await auth.requestOtp(p2, hashOtp('888888'), T0);
+    expect(await auth.verifyOtp(p2, hashOtp('888888'), T0 + 6 * 60_000)).toBe('expired');
+  });
+
+  it('links a phone to a teacher id and resolves it', async () => {
+    await auth.linkTeacher('+919876501238', 't_pg_auth_teacher_1');
+    expect(await auth.resolveTeacher('+919876501238')).toBe('t_pg_auth_teacher_1');
+    await auth.linkTeacher('+919876501238', 't_pg_auth_teacher_2'); // relink overwrites
+    expect(await auth.resolveTeacher('+919876501238')).toBe('t_pg_auth_teacher_2');
+    expect(await auth.resolveTeacher('+919876509999')).toBeUndefined();
   });
 });

@@ -18,6 +18,12 @@ Everyday operational procedures. Companion: [08-architecture.md](08-architecture
 | `STORE_DRIVER` | `json` | `json` (single-file store) or `postgres` |
 | `DATABASE_URL` | *(none)* | Required when `STORE_DRIVER=postgres`; migrations run at boot (`db_migrated` event) |
 | `DATA_FILE` | `data/abhyas.json` | JSON store path (volume-mounted in Docker; also the importer's source) |
+| `AUTH_MODE` | `uuid` | `uuid` = device pseudonymous id is the credential (offline tier, V0 behaviour) · `otp` = phone-OTP → HS256 JWT; teacher routes then require `Authorization: Bearer` |
+| `JWT_SECRET` | *(none)* | **Required when `AUTH_MODE=otp`** (≥ 32 chars; `openssl rand -hex 32`). Rotating it signs everyone out |
+| `AUTH_TOKEN_TTL_HOURS` | `24` | Access-token lifetime (otp mode) |
+| `AUTH_OTP_RATE_PER_MINUTE` | `10` | Per-IP cap on OTP requests/min (raise on NAT'd school networks) |
+| `OTP_TRANSPORT` | `console` | Local dev: the code prints to the server log. It never appears in API responses. SMS gateway = M3 |
+| `AUTH_DATA_FILE` | `data/abhyas-auth.json` | Auth state path for the JSON driver (hashed OTPs, phone links) |
 | `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | CORS allowlist (comma-separated); the server's own origin is always allowed |
 | `TRUST_PROXY` | *(off)* | Set when behind a reverse proxy: `true`, a hop count (`1`), or an IP/subnet list — enables correct per-IP rate limits |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` (structured JSON on stdout) |
@@ -29,7 +35,9 @@ Everyday operational procedures. Companion: [08-architecture.md](08-architecture
 One JSON object per line on stdout: `{"time","level","event",…}`. Events of
 note: `http_request` (with scrubbed path + `requestId`), `http_unhandled_error`
 (stack trace), `llm_scorer_fallback` (cloud outage → mock engine degraded
-service), `store_write_failed`, `server_listening`, `server_shutdown`.
+service), `store_write_failed`, `db_migrated`, `auth_mode`, `auth_otp_requested`
+/ `auth_otp_verified` / `auth_otp_request_denied` / `auth_phone_linked` (phone
+numbers always scrubbed to last 4 digits), `server_listening`, `server_shutdown`.
 Teacher text and bodies are never logged; teacher ids are scrubbed from paths.
 
 ## Backup & restore drill

@@ -22,6 +22,9 @@ import {
 } from './http.js';
 import { Orchestrator } from './orchestrator.js';
 import { applyTrustProxy, allowedOriginsFromEnv, corsDelegate, securityHeaders } from './security.js';
+import { assertTeacherOwnership, readTeacherIdentity } from './auth/middleware.js';
+import { registerAuthRoutes } from './auth/routes.js';
+import type { AuthContext } from './auth/index.js';
 import type { StorageAdapter } from './storage.js';
 import type { LoadedPack } from '../content/schema.js';
 import type { LlmRuntime } from '../llm/index.js';
@@ -33,6 +36,8 @@ export interface AppDeps {
   now?: () => Date;
   /** CORS allowlist override (tests); defaults to ALLOWED_ORIGINS then the dev origins. */
   allowedOrigins?: string[];
+  /** Authentication context (M2-C2). Absent = uuid mode (V0 behaviour). */
+  auth?: AuthContext;
 }
 
 /** Vite dev server origins; production sets ALLOWED_ORIGINS to its own domain. */
@@ -44,6 +49,10 @@ const DEV_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
  */
 export function createApp(deps: AppDeps): Express {
   const { store, content, llm } = deps;
+  const auth: AuthContext = deps.auth ?? { mode: 'uuid', tokenTtlSeconds: 0 };
+  if (auth.mode === 'otp' && (!auth.jwtSecret || !auth.authStore || !auth.otpTransport)) {
+    throw new Error('AUTH_MODE=otp requires jwtSecret, authStore and otpTransport in the auth context.');
+  }
   const orchestrator = new Orchestrator(store, content, llm, deps.now);
   const app = express();
 
@@ -100,6 +109,7 @@ export function createApp(deps: AppDeps): Express {
     '/api/teachers/:teacherId',
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
+      assertTeacherOwnership(req, auth, teacherId);
       const body = profileSchema.parse(req.body);
       const state = await orchestrator.upsertProfile(teacherId, body);
       res.json({ state });
@@ -110,6 +120,7 @@ export function createApp(deps: AppDeps): Express {
     '/api/teachers/:teacherId/state',
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
+      assertTeacherOwnership(req, auth, teacherId);
       res.json(await orchestrator.state(teacherId));
     }),
   );
@@ -118,6 +129,7 @@ export function createApp(deps: AppDeps): Express {
     '/api/teachers/:teacherId/export',
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
+      assertTeacherOwnership(req, auth, teacherId);
       const state = await orchestrator.requireTeacher(teacherId);
       res.json({
         exportedAt: (deps.now?.() ?? new Date()).toISOString(),
@@ -133,6 +145,7 @@ export function createApp(deps: AppDeps): Express {
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
       const attemptId = attemptIdSchema.parse(req.params.attemptId);
+      assertTeacherOwnership(req, auth, teacherId);
       const record = await store.getRecord(attemptId);
       if (!record || record.attempt.teacherId !== teacherId) {
         throw new HttpError(404, 'attempt_not_found', 'No such attempt for this device.');
@@ -145,6 +158,7 @@ export function createApp(deps: AppDeps): Express {
     '/api/teachers/:teacherId',
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
+      assertTeacherOwnership(req, auth, teacherId);
       const removed = await orchestrator.deleteTeacher(teacherId);
       res.json({ deleted: true, ...removed });
     }),
@@ -158,7 +172,7 @@ export function createApp(deps: AppDeps): Express {
     '/api/sessions',
     mlLimiter,
     asyncHandler(async (req, res) => {
-      const teacherId = readTeacherHeader(req.header('x-teacher-id'));
+      const teacherId = readTeacherIdentity(req, auth);
       const body = startSessionSchema.parse(req.body ?? {});
       res.status(201).json(await orchestrator.startSession(teacherId, body));
     }),
@@ -168,7 +182,7 @@ export function createApp(deps: AppDeps): Express {
     '/api/sessions/:sessionId/turns',
     mlLimiter,
     asyncHandler(async (req, res) => {
-      const teacherId = readTeacherHeader(req.header('x-teacher-id'));
+      const teacherId = readTeacherIdentity(req, auth);
       const sessionId = String(req.params.sessionId);
       if (!/^s_[A-Za-z0-9-]{8,80}$/.test(sessionId)) {
         throw new HttpError(400, 'invalid_session', 'Invalid session id.');
@@ -176,7 +190,7 @@ export function createApp(deps: AppDeps): Express {
       const body = turnRequestSchema.parse(req.body);
       const result = await orchestrator.submitTurn(
         sessionId,
-        teacherId,
+        readTeacherIdentity(req, auth),
         body.text,
         body.transport ?? 'voice',
       );
@@ -188,7 +202,7 @@ export function createApp(deps: AppDeps): Express {
     '/api/sessions/:sessionId/score',
     mlLimiter,
     asyncHandler(async (req, res) => {
-      const teacherId = readTeacherHeader(req.header('x-teacher-id'));
+      const teacherId = readTeacherIdentity(req, auth);
       const sessionId = String(req.params.sessionId);
       if (!/^s_[A-Za-z0-9-]{8,80}$/.test(sessionId)) {
         throw new HttpError(400, 'invalid_session', 'Invalid session id.');
@@ -202,11 +216,19 @@ export function createApp(deps: AppDeps): Express {
     '/api/sync',
     mlLimiter,
     asyncHandler(async (req, res) => {
-      const teacherId = readTeacherHeader(req.header('x-teacher-id'));
+      const teacherId = readTeacherIdentity(req, auth);
       const body = syncRequestSchema.parse(req.body);
       res.json(await orchestrator.sync(teacherId, body.attempts));
     }),
   );
+
+  /* ------------------------------------------------------------------ */
+  /* Authentication (M2-C2) — mounted whenever an auth context exists    */
+  /* ------------------------------------------------------------------ */
+
+  if (deps.auth) {
+    registerAuthRoutes(app, auth);
+  }
 
   /* ------------------------------------------------------------------ */
   /* Privacy-preserving cohort analytics                                */
@@ -250,13 +272,6 @@ export function createApp(deps: AppDeps): Express {
   app.use(notFound);
   app.use(errorHandler);
   return app;
-}
-
-function readTeacherHeader(value: string | undefined): string {
-  if (!value) {
-    throw new HttpError(401, 'missing_teacher', 'Missing x-teacher-id header.');
-  }
-  return teacherIdSchema.parse(value);
 }
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {

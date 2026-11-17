@@ -8,6 +8,13 @@
       "when": 1794929382647,
       "tag": "0000_groovy_bishop",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1794937921413,
+      "tag": "0001_lonely_proteus",
+      "breakpoints": true
     }
   ]
 }

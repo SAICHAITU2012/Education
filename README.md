@@ -42,7 +42,7 @@ text-to-speech; everything else works on any browser with typing.
 | Command | What it does |
 |---|---|
 | `npm run dev` | Dev server + web (proxied) |
-| `npm test` | 86 unit/integration tests (engine, evidence, isolation, HTTP API, offline sync, concurrent-scoring isolation; +5 Postgres integration tests when `TEST_DATABASE_URL` is set) |
+| `npm test` | 104 unit/integration tests (engine, evidence, isolation, HTTP API, offline sync, concurrent-scoring isolation, auth; +9 Postgres integration tests when `TEST_DATABASE_URL` is set) |
 | `npm run calibration` | **AI vs experts**: scores 8 expert-labelled golden attempts through the full pipeline and reports agreement |
 | `npm run calibration -- --gate` | CI gate: exit 1 unless MAE ≤ 0.25 and decision agreement ≥ 70% |
 | `npm run seed` | Populate anonymised synthetic cohort data for the trends dashboard |
@@ -66,6 +66,23 @@ The Postgres schema enforces the referential integrity the JSON store never
 had: an attempt record cannot exist without its teacher (cascade delete on
 teacher removal), and scoring inserts the record + advances the teacher state
 in one transaction.
+
+### Authentication
+
+`AUTH_MODE=uuid` (default) keeps the V0 device-pseudonymous flow unchanged —
+that is the offline/recovery tier. `AUTH_MODE=otp` enables phone-OTP sign-in:
+
+```bash
+AUTH_MODE=otp JWT_SECRET=$(openssl rand -hex 32) npm run dev:server
+# POST /api/auth/otp/request {phone} → code (console transport prints it server-side)
+# POST /api/auth/otp/verify {phone, code} → { token, teacherId }
+# then: Authorization: Bearer <token> on every teacher/session route
+```
+
+Anti-abuse is built in: resend cooldown, per-phone window caps, attempt
+lockout, replay-consumed codes (hashed at rest), per-IP rate limiting, and
+cross-account access returns 403. The PWA login UI lands with M5; otp mode
+today serves API clients and pilot tooling.
 
 ### Optional cloud models
 
