@@ -31,6 +31,7 @@ reliability/efficiency · **S3** hygiene.
 | TD-19 | S3 | No E2E/load tests | tests/ = unit+integration only | M1 (smoke) → M5 (full) |
 | TD-20 | S3 | `.env` plaintext secrets; custom env loader fine but no vault story | env.ts | M2 |
 | TD-21 | S3 | Docker runtime image carries devDependencies (server runs via tsx from source) | Dockerfile note | M2 (precompile server) |
+| TD-22 | S2 | **Dependency vulnerabilities (triaged 2026-11-17):** production tree = 1 high — zod < 4.6.6 memory exhaustion on oversized constrained collections (GHSA-mrhx-c7xc-m3w5); *mitigated in place*: body cap 512 kb + `attempts.max(50)` + `turns.max(40)` + per-string maxes bound the pattern; **zod 4 upgrade is breaking → scheduled with dedicated test time**. Dev tree = 12 findings (tinypool RCE ≤ 2.1.1 critical, picomatch ReDoS high, esbuild dev-server, @vitest/mocker — all in vitest/vite/drizzle-kit chains), never executed in production runtime; `npm audit fix` (non-breaking) yields only vite 6.4.6. Remediation = vitest 5 + vite 7 majors; TD-21 removes devDeps from the image entirely | npm audit, src/server/http.ts schemas | zod: M2-later/M3 · dev chain: after M2 · image presence: TD-21 |
 
 ## 2. Prioritised backlog
 
