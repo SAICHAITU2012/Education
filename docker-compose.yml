@@ -1,5 +1,9 @@
 # Local/staging parity: `docker compose up --build` serves the full app
 # (API + built PWA) on :8787 with the data file on a named volume.
+#
+# Postgres mode: `docker compose up -d db` then point the app at it, e.g.
+#   STORE_DRIVER=postgres DATABASE_URL=postgres://abhyas:abhyas@localhost:5433/abhyas npm run dev:server
+# (or set STORE_DRIVER/DATABASE_URL on the `abhyas` service and use `db:5432`).
 services:
   abhyas:
     build: .
@@ -16,5 +20,23 @@ services:
       - abhyas-data:/data
     restart: unless-stopped
 
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: abhyas
+      POSTGRES_PASSWORD: abhyas
+      POSTGRES_DB: abhyas
+    ports:
+      - '5433:5432'
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U abhyas -d abhyas']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
 volumes:
   abhyas-data:
+  pg-data:

@@ -7,11 +7,13 @@ channels, architecture decisions). Milestones complete on **exit-criteria
 evidence, not dates**. Implementation backlogs live under each milestone —
 see [09-technical-debt.md](09-technical-debt.md) for the current one.
 
-**Status: M0 complete ✅ · M1 executed (2026-11-06, 7 commits: baseline, TD-02 fix
-+ regression, CI, doc integrity, security hardening, Docker (smoke-tested),
-logging + backup drill — 81 tests, calibration gate PASS, restore drill
-verified) · GitHub push + branch protection pending (no `gh` CLI on this
-machine) · M2 (Postgres, auth, tenancy) not started.**
+**Status: M0 complete ✅ · M1 executed ✅ (2026-11-06, 9 commits `ca8558c…12c0a91`;
+pushed to GitHub `SAICHAITU2012/Education`, CI green) · **M2 started — chunk 1
+(database layer) done 2026-11-17**: `StorageAdapter` seam + PostgreSQL driver
+behind `STORE_DRIVER`, Drizzle migrations, transactional record+state write,
+JSON importer (`npm run import:pg`), 86 tests + calibration gate PASS, E2E
+verified against a real Postgres (health, cohort, full rehearsal, export,
+delete cascade) · Next M2 chunks: auth → tenancy → privacy → AI cost ledger.**
 
 ---
 

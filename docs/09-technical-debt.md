@@ -12,7 +12,7 @@ reliability/efficiency · **S3** hygiene.
 |---|---|---|---|---|
 | TD-01 | S1 | ~~Not a git repository~~ **fixed in M1** — local git history; remote push pending | `git status` previously failed | ✅ M1 |
 | TD-02 | S1 | ~~`lastLevelUp` shared instance race~~ **fixed in M1** — returns `{record, levelUp}`; regression test verified failing on old code | orchestrator.ts:361,364,406 | ✅ M1 |
-| TD-03 | S1 | No database: single JSON file, full rewrite per mutation; sessions memory-only (2 h TTL, lost on restart) | store.ts:107-120 | M2 |
+| TD-03 | S1 | ~~No database~~ **fixed in M2-C1** — `StorageAdapter` seam + PostgreSQL driver (`STORE_DRIVER=postgres`), Drizzle schema/migrations, transactional `recordAttempt` (`SELECT … FOR UPDATE`), JSON importer; schema enforces FK integrity the JSON store lacked. Sessions stay memory-only (ephemeral, 2 h TTL by design) | storage.ts, pg/store.ts, drizzle/ | ✅ M2-C1 |
 | TD-04 | S1 | No authentication: UUID-is-the-credential; possession grants read/export/delete | app.ts:247-252 | M2 |
 | TD-05 | S1 | ~~CORS reflects any origin; no helmet/CSP~~ **fixed in M1** — allowlist + security headers, dependency-free | app.ts:51 | ✅ M1 |
 | TD-06 | S1 | ~~No CI/CD~~ **fixed in M1** — GitHub Actions: test → calibration gate → build | no .github/ | ✅ M1 |
@@ -45,7 +45,7 @@ reliability/efficiency · **S3** hygiene.
 - [ ] E2E smoke test: one full rehearsal on staging *(TD-19 — needs the staging host; container smoke covers the boot path meanwhile)*
 
 ### P1 — important (next)
-- [ ] Postgres schema + migrations + storage interface + JSON importer *(TD-03, TD-18)*
+- [x] Postgres schema + migrations + storage interface + JSON importer *(TD-03)* — M2-C1: `StorageAdapter` + `PgStore` + `drizzle/` migrations + `npm run import:pg`; boot-migrate on the postgres driver; 5 integration tests gated on `TEST_DATABASE_URL`
 - [ ] Phone-OTP auth behind feature flag; ownership checks on every sensitive route *(TD-04)*
 - [ ] Org entity (single pilot org), tenant-scoped queries
 - [ ] Consent ledger + retention TTL + access audit log *(TD-08)*

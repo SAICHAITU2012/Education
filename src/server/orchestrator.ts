@@ -32,7 +32,7 @@ import type {
 } from '../shared/api.js';
 import { HttpError } from './http.js';
 import { log } from './logger.js';
-import type { Store } from './store.js';
+import type { StorageAdapter } from './storage.js';
 
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 const NO_LEVEL_UP: LevelUpResult = { leveledUp: false, from: 0, to: 0, passes: 0, distinct: 0 };
@@ -48,7 +48,7 @@ export class Orchestrator {
   private readonly mock = new MockClient();
 
   constructor(
-    private readonly store: Store,
+    private readonly store: StorageAdapter,
     private readonly content: LoadedPack,
     private readonly llm: LlmRuntime,
     private readonly now: () => Date = () => new Date(),
@@ -62,16 +62,16 @@ export class Orchestrator {
   /* Teachers & profiles                                                */
   /* ------------------------------------------------------------------ */
 
-  requireTeacher(teacherId: string): TeacherState {
-    const state = this.store.getTeacher(teacherId);
+  async requireTeacher(teacherId: string): Promise<TeacherState> {
+    const state = await this.store.getTeacher(teacherId);
     if (!state) {
       throw new HttpError(404, 'teacher_not_found', 'No practice profile exists for this device yet.');
     }
     return state;
   }
 
-  upsertProfile(teacherId: string, body: ProfileRequest): TeacherState {
-    const existing = this.store.getTeacher(teacherId);
+  async upsertProfile(teacherId: string, body: ProfileRequest): Promise<TeacherState> {
+    const existing = await this.store.getTeacher(teacherId);
     if (existing) {
       existing.profile.curriculum = body.curriculum;
       existing.profile.language = body.language;
@@ -80,7 +80,7 @@ export class Orchestrator {
         existing.profile.currentLevel = reconciled;
         existing.levelHistory[reconciled] = this.now().toISOString();
       }
-      this.store.upsertTeacher(existing);
+      await this.store.upsertTeacher(existing);
       return existing;
     }
     const startLevel = entryLevel(this.content.scenarios, body.curriculum);
@@ -92,22 +92,21 @@ export class Orchestrator {
       currentLevel: startLevel,
     });
     state.levelHistory[startLevel] = this.now().toISOString();
-    this.store.upsertTeacher(state);
+    await this.store.upsertTeacher(state);
     return state;
   }
 
-  deleteTeacher(teacherId: string): { removedAttempts: number } {
-    this.requireTeacher(teacherId);
+  async deleteTeacher(teacherId: string): Promise<{ removedAttempts: number }> {
+    await this.requireTeacher(teacherId);
     for (const [id, session] of this.sessions) {
       if (session.teacherId === teacherId) this.sessions.delete(id);
     }
     return this.store.deleteTeacher(teacherId);
   }
 
-  state(teacherId: string): StateResponse {
-    const state = this.requireTeacher(teacherId);
-    const attempts = this.store
-      .listRecords(teacherId)
+  async state(teacherId: string): Promise<StateResponse> {
+    const state = await this.requireTeacher(teacherId);
+    const attempts = (await this.store.listRecords(teacherId))
       .slice(0, 25)
       .map((record) => this.summarize(record));
     return {
@@ -121,8 +120,8 @@ export class Orchestrator {
   /* Rehearsal sessions                                                 */
   /* ------------------------------------------------------------------ */
 
-  startSession(teacherId: string, body: StartSessionRequest): StartSessionResponse {
-    const state = this.requireTeacher(teacherId);
+  async startSession(teacherId: string, body: StartSessionRequest): Promise<StartSessionResponse> {
+    const state = await this.requireTeacher(teacherId);
     this.pruneSessions();
 
     let scenario: Scenario | null = null;
@@ -176,6 +175,7 @@ export class Orchestrator {
     if (session.status !== 'active' || session.done) {
       throw new HttpError(409, 'session_closed', 'This rehearsal has already ended. Review the transcript to score it.');
     }
+    const language = await this.teacherLanguage(teacherId);
     const scenario = this.scenarioFor(session);
     const teacherTurn: Turn = { role: 'teacher', text: text.trim(), ts: this.now().getTime(), transport };
     session.turns.push(teacherTurn);
@@ -184,13 +184,13 @@ export class Orchestrator {
     let engine: ScorerEngine = 'mock';
     try {
       if (session.mode === 'offline') {
-        reply = mockStudentTurn(scenario, session.turns, toRoleplayLang(this.teacherLanguage(teacherId)));
+        reply = mockStudentTurn(scenario, session.turns, toRoleplayLang(language));
         engine = 'mock';
       } else {
         reply = await this.llm.client.studentTurn({
           scenario,
           turns: session.turns,
-          lang: this.teacherLanguage(teacherId),
+          lang: language,
         });
         engine = this.llm.engine;
       }
@@ -240,7 +240,7 @@ export class Orchestrator {
       );
     }
     if (session.status === 'scored') {
-      const existing = this.store.getRecord(this.findRecordIdForSession(session));
+      const existing = await this.store.getRecord(this.findRecordIdForSession(session));
       if (existing) return this.existingScoreResponse(existing, teacherId);
     }
 
@@ -269,7 +269,7 @@ export class Orchestrator {
     session.updatedAt = this.now().toISOString();
     session.attemptId = record.attempt.id;
 
-    const state = this.store.getTeacher(teacherId)!;
+    const state = await this.requireTeacher(teacherId);
     return {
       record,
       decision: record.decision,
@@ -286,7 +286,7 @@ export class Orchestrator {
   /* ------------------------------------------------------------------ */
 
   async sync(teacherId: string, attempts: Attempt[]): Promise<SyncResponse> {
-    const state = this.requireTeacher(teacherId);
+    const state = await this.requireTeacher(teacherId);
     const accepted: AttemptRecord[] = [];
     const duplicates: string[] = [];
     const rejected: SyncResponse['rejected'] = [];
@@ -308,7 +308,7 @@ export class Orchestrator {
         continue;
       }
 
-      const existing = this.store.getRecord(incoming.id);
+      const existing = await this.store.getRecord(incoming.id);
       if (existing) {
         if (existing.attempt.teacherId === teacherId) duplicates.push(incoming.id);
         else rejected.push({ id: incoming.id, reason: 'foreign-teacher' });
@@ -345,7 +345,7 @@ export class Orchestrator {
       }
     }
 
-    const fresh = this.store.getTeacher(teacherId) ?? state;
+    const fresh = (await this.store.getTeacher(teacherId)) ?? state;
     return {
       accepted,
       duplicates,
@@ -363,7 +363,6 @@ export class Orchestrator {
     attempt: Attempt,
     scenario: Scenario,
   ): Promise<{ record: AttemptRecord; levelUp: LevelUpResult }> {
-    let levelUp: LevelUpResult = NO_LEVEL_UP;
     const rubric = this.content.rubric;
     let score;
     try {
@@ -394,27 +393,33 @@ export class Orchestrator {
       syncedAt: this.now().toISOString(),
     };
 
-    this.store.addRecord(record);
-
-    const before = this.store.getTeacher(attempt.teacherId);
-    if (!before) throw new HttpError(404, 'teacher_not_found', 'Teacher disappeared while scoring.');
-    const next = applyAttempt(before, record, scenario.level, this.now().toISOString());
-
-    if (record.decision.status === 'pass') {
-      const hasNextLevel = scenariosForProfile(this.content.scenarios, next).some(
-        (s) => s.level === scenario.level + 1 && !s.holdout,
-      );
-      if (hasNextLevel) {
-        levelUp = applyLevelUp(
-          next,
-          scenario.level,
-          rubric.decision,
-          this.now().toISOString(),
-          availableAtLevel(this.content.scenarios, next, scenario.level),
-        );
+    // Insert the record and advance the teacher as one atomic unit — with a
+    // real database this is a transaction, so the TD-02 read-modify-write
+    // cannot interleave between concurrent scorings for the same teacher.
+    const levelUp = await this.store.recordAttempt(record, (before) => {
+      if (!before) {
+        throw new HttpError(404, 'teacher_not_found', 'Teacher disappeared while scoring.');
       }
-    }
-    this.store.upsertTeacher(next);
+      const next = applyAttempt(before, record, scenario.level, this.now().toISOString());
+      if (record.decision.status === 'pass') {
+        const hasNextLevel = scenariosForProfile(this.content.scenarios, next).some(
+          (s) => s.level === scenario.level + 1 && !s.holdout,
+        );
+        if (hasNextLevel) {
+          return {
+            next,
+            result: applyLevelUp(
+              next,
+              scenario.level,
+              rubric.decision,
+              this.now().toISOString(),
+              availableAtLevel(this.content.scenarios, next, scenario.level),
+            ),
+          };
+        }
+      }
+      return { next, result: NO_LEVEL_UP };
+    });
     return { record, levelUp };
   }
 
@@ -437,8 +442,8 @@ export class Orchestrator {
     return session;
   }
 
-  private teacherLanguage(teacherId: string): Lang {
-    return this.store.getTeacher(teacherId)?.profile.language ?? 'hi';
+  private async teacherLanguage(teacherId: string): Promise<Lang> {
+    return (await this.store.getTeacher(teacherId))?.profile.language ?? 'hi';
   }
 
   private summarize(record: AttemptRecord): AttemptSummary {
@@ -460,8 +465,8 @@ export class Orchestrator {
     return session.attemptId ?? '';
   }
 
-  private existingScoreResponse(record: AttemptRecord, teacherId: string): ScoreResponse {
-    const state = this.requireTeacher(teacherId);
+  private async existingScoreResponse(record: AttemptRecord, teacherId: string): Promise<ScoreResponse> {
+    const state = await this.requireTeacher(teacherId);
     return {
       record,
       decision: record.decision,

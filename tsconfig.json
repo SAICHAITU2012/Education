@@ -14,5 +14,5 @@
     "forceConsistentCasingInFileNames": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "tools", "tests"]
+  "include": ["src", "tools", "tests", "scripts", "drizzle.config.ts"]
 }

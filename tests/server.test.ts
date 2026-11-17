@@ -34,7 +34,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
-  await store.flush();
+  await store.close();
 });
 
 async function httpCall<T>(
@@ -323,7 +323,7 @@ describe('concurrent scoring isolation (TD-02 regression)', () => {
 
   afterAll(async () => {
     await new Promise<void>((resolve) => raceServer.close(() => resolve()));
-    await raceStore.flush();
+    await raceStore.close();
   });
 
   it('returns each teacher their own levelUp when two scorings overlap', async () => {

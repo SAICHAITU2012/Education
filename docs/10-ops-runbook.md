@@ -15,7 +15,9 @@ Everyday operational procedures. Companion: [08-architecture.md](08-architecture
 | Var | Default | Meaning |
 |---|---|---|
 | `PORT` | `8787` | API listen port |
-| `DATA_FILE` | `data/abhyas.json` | JSON store path (volume-mounted in Docker) |
+| `STORE_DRIVER` | `json` | `json` (single-file store) or `postgres` |
+| `DATABASE_URL` | *(none)* | Required when `STORE_DRIVER=postgres`; migrations run at boot (`db_migrated` event) |
+| `DATA_FILE` | `data/abhyas.json` | JSON store path (volume-mounted in Docker; also the importer's source) |
 | `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | CORS allowlist (comma-separated); the server's own origin is always allowed |
 | `TRUST_PROXY` | *(off)* | Set when behind a reverse proxy: `true`, a hop count (`1`), or an IP/subnet list — enables correct per-IP rate limits |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` (structured JSON on stdout) |
@@ -38,6 +40,19 @@ Backups are timestamped copies of the JSON store with simple retention:
 npm run backup                          # → backups/abhyas-YYYYMMDD-HHMMSS.json
 scripts/restore.sh backups/<file>.json  # atomic tmp+rename over DATA_FILE
 ```
+
+For the Postgres driver, use `pg_dump` instead (JSON backup tooling applies to
+the JSON driver only):
+
+```bash
+docker exec $(docker compose ps -q db) \
+  pg_dump -U abhyas -d abhyas -Fc -f /var/lib/postgresql/data/abhyas-$(date +%Y%m%d-%H%M%S).dump
+```
+
+Migrations run at boot on the Postgres driver (single-process pilot); the
+`db_migrated` log event confirms the applied revision folder. The JSON→Postgres
+backfill is `npm run import:pg` (idempotent upserts, teachers before records —
+the schema rejects orphaned attempt records).
 
 **Restore drill (run after every backup-configuration change):**
 

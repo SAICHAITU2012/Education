@@ -42,11 +42,30 @@ text-to-speech; everything else works on any browser with typing.
 | Command | What it does |
 |---|---|
 | `npm run dev` | Dev server + web (proxied) |
-| `npm test` | 73 unit/integration tests (engine, evidence, isolation, HTTP API, offline sync, concurrent-scoring isolation) |
+| `npm test` | 86 unit/integration tests (engine, evidence, isolation, HTTP API, offline sync, concurrent-scoring isolation; +5 Postgres integration tests when `TEST_DATABASE_URL` is set) |
 | `npm run calibration` | **AI vs experts**: scores 8 expert-labelled golden attempts through the full pipeline and reports agreement |
 | `npm run calibration -- --gate` | CI gate: exit 1 unless MAE ≤ 0.25 and decision agreement ≥ 70% |
 | `npm run seed` | Populate anonymised synthetic cohort data for the trends dashboard |
+| `npm run import:pg` | Import the JSON store into PostgreSQL (`DATABASE_URL` required) — idempotent |
 | `npm run build` | Typecheck + production web build (served by the API process) |
+
+### Storage
+
+The default driver is the single-file JSON store (`STORE_DRIVER=json`,
+`DATA_FILE`). For PostgreSQL — migrations run automatically at boot:
+
+```bash
+docker compose up -d db            # postgres:16 on localhost:5433 (abhyas/abhyas)
+STORE_DRIVER=postgres \
+DATABASE_URL=postgres://abhyas:abhyas@localhost:5433/abhyas \
+  npm run dev:server
+npm run import:pg                  # one-shot backfill of data/abhyas.json
+```
+
+The Postgres schema enforces the referential integrity the JSON store never
+had: an attempt record cannot exist without its teacher (cascade delete on
+teacher removal), and scoring inserts the record + advances the teacher state
+in one transaction.
 
 ### Optional cloud models
 

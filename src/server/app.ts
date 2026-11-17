@@ -22,12 +22,12 @@ import {
 } from './http.js';
 import { Orchestrator } from './orchestrator.js';
 import { applyTrustProxy, allowedOriginsFromEnv, corsDelegate, securityHeaders } from './security.js';
-import type { Store } from './store.js';
+import type { StorageAdapter } from './storage.js';
 import type { LoadedPack } from '../content/schema.js';
 import type { LlmRuntime } from '../llm/index.js';
 
 export interface AppDeps {
-  store: Store;
+  store: StorageAdapter;
   content: LoadedPack;
   llm: LlmRuntime;
   now?: () => Date;
@@ -101,7 +101,7 @@ export function createApp(deps: AppDeps): Express {
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
       const body = profileSchema.parse(req.body);
-      const state = orchestrator.upsertProfile(teacherId, body);
+      const state = await orchestrator.upsertProfile(teacherId, body);
       res.json({ state });
     }),
   );
@@ -110,7 +110,7 @@ export function createApp(deps: AppDeps): Express {
     '/api/teachers/:teacherId/state',
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
-      res.json(orchestrator.state(teacherId));
+      res.json(await orchestrator.state(teacherId));
     }),
   );
 
@@ -118,12 +118,12 @@ export function createApp(deps: AppDeps): Express {
     '/api/teachers/:teacherId/export',
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
-      const state = orchestrator.requireTeacher(teacherId);
+      const state = await orchestrator.requireTeacher(teacherId);
       res.json({
         exportedAt: (deps.now?.() ?? new Date()).toISOString(),
         profile: state.profile,
         state,
-        attempts: store.listRecords(teacherId),
+        attempts: await store.listRecords(teacherId),
       });
     }),
   );
@@ -133,7 +133,7 @@ export function createApp(deps: AppDeps): Express {
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
       const attemptId = attemptIdSchema.parse(req.params.attemptId);
-      const record = store.getRecord(attemptId);
+      const record = await store.getRecord(attemptId);
       if (!record || record.attempt.teacherId !== teacherId) {
         throw new HttpError(404, 'attempt_not_found', 'No such attempt for this device.');
       }
@@ -145,7 +145,7 @@ export function createApp(deps: AppDeps): Express {
     '/api/teachers/:teacherId',
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
-      const removed = orchestrator.deleteTeacher(teacherId);
+      const removed = await orchestrator.deleteTeacher(teacherId);
       res.json({ deleted: true, ...removed });
     }),
   );
@@ -160,7 +160,7 @@ export function createApp(deps: AppDeps): Express {
     asyncHandler(async (req, res) => {
       const teacherId = readTeacherHeader(req.header('x-teacher-id'));
       const body = startSessionSchema.parse(req.body ?? {});
-      res.status(201).json(orchestrator.startSession(teacherId, body));
+      res.status(201).json(await orchestrator.startSession(teacherId, body));
     }),
   );
 
@@ -217,7 +217,7 @@ export function createApp(deps: AppDeps): Express {
     asyncHandler(async (req, res) => {
       const k = clampInt(req.query.k, 2, 50, 5);
       const weeks = clampInt(req.query.weeks, 1, 52, 8);
-      const dashboard = buildCohort(store.allRecords(), {
+      const dashboard = buildCohort(await store.allRecords(), {
         k,
         weeks,
         minTeachers: Math.max(2, Math.min(5, Math.ceil(k / 2) + 1)),

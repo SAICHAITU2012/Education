@@ -89,8 +89,8 @@ export async function seed(options: SeedOptions = {}): Promise<{ teachers: numbe
     }
   }
   const store = new Store(filePath);
-  if (!options.force && store.countRecords() > 0) {
-    return { teachers: store.countTeachers(), attempts: store.countRecords() };
+  if (!options.force && (await store.countRecords()) > 0) {
+    return { teachers: await store.countTeachers(), attempts: await store.countRecords() };
   }
 
   const content = await getContentPack();
@@ -167,14 +167,14 @@ export async function seed(options: SeedOptions = {}): Promise<{ teachers: numbe
         verified: true,
         syncedAt: createdAt.toISOString(),
       };
-      store.addRecord(record);
+      await store.addRecord(record);
       state = applyAttempt(state, record, scenario.level, createdAt.toISOString());
     }
-    store.upsertTeacher(state);
+    await store.upsertTeacher(state);
   }
 
-  await store.flush();
-  return { teachers: store.countTeachers(), attempts: store.countRecords() };
+  await store.close();
+  return { teachers: await store.countTeachers(), attempts: await store.countRecords() };
 }
 
 const isMain =
