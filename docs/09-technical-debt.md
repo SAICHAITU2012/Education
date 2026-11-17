@@ -48,7 +48,7 @@ reliability/efficiency · **S3** hygiene.
 ### P1 — important (next)
 - [x] Postgres schema + migrations + storage interface + JSON importer *(TD-03)* — M2-C1: `StorageAdapter` + `PgStore` + `drizzle/` migrations + `npm run import:pg`; boot-migrate on the postgres driver; 5 integration tests gated on `TEST_DATABASE_URL`
 - [x] Phone-OTP auth behind feature flag; ownership checks on every sensitive route *(TD-04)* — M2-C2: `AUTH_MODE=uuid|otp`, HS256 JWT (dependency-free), OTP anti-abuse (cooldown/window/lockout), `assertTeacherOwnership` on all teacher routes, `/api/auth/*` routes; 14 HTTP negative tests + 4 PG auth-store integration tests
-- [ ] Org entity (single pilot org), tenant-scoped queries
+- [x] Org entity (single pilot org), tenant-scoped queries — M2-C3: `orgs` + `teacher_orgs` (1 org/teacher), `forTenant` fail-closed storage-layer views on both drivers, `Orchestrator.inTenant`, org-scoped cohort (+ anonymous cohort refused once data spans >1 org), server-side org assignment at sign-up, `npm run orgs` tooling; **two-organisation exit test** (`tests/tenancy.test.ts` + PG isolation tests) passes
 - [ ] Consent ledger + retention TTL + access audit log *(TD-08)*
 - [ ] AI usage ledger + per-org budget caps with mock degrade *(TD-10)*
 - [ ] Sarvam STT spike: 20 real Hindi rehearsal clips → WER report

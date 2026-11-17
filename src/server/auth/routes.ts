@@ -24,6 +24,11 @@ function otpError(result: string): HttpError {
   return new HttpError(401, code!, message!);
 }
 
+/** Server-side tenancy hook: new accounts join the default org at mint time. */
+export interface AuthTenancy {
+  assignDefaultOrg(teacherId: string): Promise<void>;
+}
+
 /**
  * Authentication routes (M2-C2). Mounted only when an AuthContext is provided.
  *
@@ -32,12 +37,13 @@ function otpError(result: string): HttpError {
  * - POST /api/auth/otp/verify — verify + issue the HS256 JWT. An unlinked
  *   phone mints a NEW pseudonymous teacher id (a `teacherId` in the request
  *   is never accepted — that would be an account-takeover hole). Existing
- *   phones resolve to their linked teacher (the recovery path).
+ *   phones resolve to their linked teacher (the recovery path). New ids are
+ *   assigned the default org by the server (M2-C3) — never a client choice.
  * - POST /api/auth/link-phone — authenticated: bind a verified phone to the
  *   caller's teacher id for future recovery.
  * - GET /api/auth/me — identity echo for clients/tests.
  */
-export function registerAuthRoutes(app: Express, auth: AuthContext): void {
+export function registerAuthRoutes(app: Express, auth: AuthContext, tenancy?: AuthTenancy): void {
   const otpSenderLimiter = rateLimit({
     windowMs: 60_000,
     max: auth.otpRequestRatePerMinute ?? 10,
@@ -99,6 +105,9 @@ export function registerAuthRoutes(app: Express, auth: AuthContext): void {
       const teacherId = existing ?? newTeacherId();
       if (isNew) {
         await auth.authStore!.linkTeacher(phone, teacherId);
+        // Tenant assignment is server-side policy, never a client choice
+        // (M2-C3): new accounts join the default org.
+        await tenancy?.assignDefaultOrg(teacherId);
       }
       const token = signJwt({ sub: teacherId, typ: 'abhyas-teacher' }, auth.jwtSecret!, auth.tokenTtlSeconds);
       log.info('auth_otp_verified', { phone: scrubPhone(phone), teacherId, isNew });

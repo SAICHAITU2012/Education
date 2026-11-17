@@ -15,6 +15,13 @@
       "when": 1794937921413,
       "tag": "0001_lonely_proteus",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794940254049,
+      "tag": "0002_simple_professor_monster",
+      "breakpoints": true
     }
   ]
 }

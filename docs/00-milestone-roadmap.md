@@ -17,8 +17,13 @@ documented; no secrets in history) · **chunk 2 (authentication) done
 2026-11-17**: `AUTH_MODE=uuid|otp` — phone-OTP → dependency-free HS256 JWT,
 ownership gates on every sensitive route, OTP anti-abuse (cooldown / window
 caps / lockout / replay-consume), 18 new tests (104 total), calibration gate
-PASS, live E2E on Postgres · Next: C3 tenancy → C4 privacy → C5 cost ledger →
-TD-21 precompiled image. Client login UI (PWA) lands with M5.**
+PASS, live E2E on Postgres · **chunk 3 (multi-tenancy) done 2026-11-18**: orgs + teacher_orgs
+(1 org/teacher), fail-closed `forTenant` storage-layer views on both drivers,
+`Orchestrator.inTenant`, org-scoped cohort with legacy anonymous guard,
+server-side org assignment at sign-up, migration 0002 legacy back-fill
+(verified on the real imported dataset), **two-organisation isolation exit
+test** green on JSON and Postgres (113 tests) · Next: C4 privacy → C5 cost
+ledger → TD-21 precompiled image. Client login UI (PWA) lands with M5.**
 
 ---
 

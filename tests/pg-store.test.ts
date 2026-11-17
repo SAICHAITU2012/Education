@@ -5,6 +5,7 @@ import type { AttemptRecord, TeacherState } from '../src/core/types.js';
 import { PgStore } from '../src/server/pg/store.js';
 import { PgAuthStore } from '../src/server/auth/pg/store.js';
 import { hashOtp } from '../src/server/auth/otp.js';
+import { TenantViolationError } from '../src/server/storage.js';
 
 /**
  * Postgres integration tests for the M2 storage layer.
@@ -233,5 +234,106 @@ suite('PgAuthStore (Postgres integration)', () => {
     await auth.linkTeacher('+919876501238', 't_pg_auth_teacher_2'); // relink overwrites
     expect(await auth.resolveTeacher('+919876501238')).toBe('t_pg_auth_teacher_2');
     expect(await auth.resolveTeacher('+919876509999')).toBeUndefined();
+  });
+});
+
+suite('PgStore tenant isolation (M2-C3, Postgres integration)', () => {
+  let store: PgStore;
+  const ORG_A = 'org_pg_iso_a';
+  const ORG_B = 'org_pg_iso_b';
+
+  const orgTeacher = (id: string): TeacherState =>
+    emptyTeacherState({
+      id,
+      createdAt: '2026-11-18T09:00:00.000Z',
+      curriculum: { class: 2, subject: 'maths' },
+      language: 'hi',
+      currentLevel: 1,
+    });
+
+  const isoRecord = (id: string, teacherId: string): AttemptRecord => ({
+    attempt: {
+      id,
+      teacherId,
+      scenarioId: 'maths-c3-l1-addition',
+      scenarioVersion: '1.0.0',
+      rubricId: 'rubric-npst-teach',
+      rubricVersion: '1.0.0',
+      turns: [{ role: 'teacher', text: 'देखो और सोचो।', ts: 1 }],
+      mode: 'online',
+      clientCreatedAt: '2026-11-18T09:00:00.000Z',
+      heardCorrectly: true,
+    },
+    score: {
+      attemptId: id,
+      competencyScores: [],
+      summary: { en: 'ok', hi: 'ठीक' },
+      suggestion: { en: 'x', hi: 'x' },
+      overallConfidence: 0.9,
+      engine: 'mock',
+      rubricVersion: '1.0.0',
+      scoredAt: '2026-11-18T09:00:00.000Z',
+    },
+    decision: {
+      status: 'retry',
+      weighted: 0.4,
+      level: 1,
+      rationale: { en: 'test', hi: 'जाँच' },
+      rubricVersion: '1.0.0',
+      weightsHash: 'test',
+      computedAt: '2026-11-18T09:00:00.000Z',
+    },
+    verified: true,
+    syncedAt: '2026-11-18T09:00:00.000Z',
+  });
+
+  beforeAll(async () => {
+    store = await PgStore.create(DATABASE_URL!);
+    await store.assignTeacher('pg_iso_a1', ORG_A);
+    await store.assignTeacher('pg_iso_a2', ORG_A);
+    await store.assignTeacher('pg_iso_b1', ORG_B);
+    await store.upsertTeacher(orgTeacher('pg_iso_a1'));
+    await store.upsertTeacher(orgTeacher('pg_iso_a2'));
+    await store.upsertTeacher(orgTeacher('pg_iso_b1'));
+    await store.addRecord(isoRecord('pg_iso_rec_a1', 'pg_iso_a1'));
+    await store.addRecord(isoRecord('pg_iso_rec_b1', 'pg_iso_b1'));
+  });
+
+  afterAll(async () => {
+    await store.deleteTeacher('pg_iso_a1');
+    await store.deleteTeacher('pg_iso_a2');
+    await store.deleteTeacher('pg_iso_b1');
+    await store.close();
+  });
+
+  it('scoped views filter reads by org membership', async () => {
+    const scopedA = store.forTenant(ORG_A);
+    const scopedB = store.forTenant(ORG_B);
+    const scopedUnknown = store.forTenant('org_pg_never_created');
+
+    await expect(scopedA.getTeacher('pg_iso_b1')).resolves.toBeUndefined();
+    await expect(scopedA.getTeacher('pg_iso_a1')).resolves.toMatchObject({ profile: { id: 'pg_iso_a1' } });
+    await expect((await scopedA.allRecords()).map((r) => r.attempt.id)).toEqual(['pg_iso_rec_a1']);
+    await expect((await scopedB.allRecords()).map((r) => r.attempt.id)).toEqual(['pg_iso_rec_b1']);
+    await expect(scopedA.getRecord('pg_iso_rec_b1')).resolves.toBeUndefined();
+    await expect(scopedA.hasRecord('pg_iso_rec_b1')).resolves.toBe(false);
+    await expect(scopedA.listRecords('pg_iso_b1')).resolves.toEqual([]);
+    await expect(scopedUnknown.countTeachers()).resolves.toBe(0);
+    await expect(scopedUnknown.countRecords()).resolves.toBe(0);
+    await expect(scopedUnknown.getTeacher('pg_iso_a1')).resolves.toBeUndefined();
+  });
+
+  it('scoped views refuse cross-org writes and deletes', async () => {
+    const scopedA = store.forTenant(ORG_A);
+    const foreign = await store.getTeacher('pg_iso_b1');
+    expect(foreign).toBeDefined();
+    await expect(scopedA.upsertTeacher(foreign!)).rejects.toThrow(TenantViolationError);
+    await expect(
+      scopedA.addRecord(isoRecord('pg_iso_rec_forge', 'pg_iso_b1')),
+    ).rejects.toThrow(TenantViolationError);
+    await expect(scopedA.deleteTeacher('pg_iso_b1')).resolves.toEqual({ removedAttempts: 0 });
+    // B is untouched
+    await expect(store.getTeacher('pg_iso_b1')).resolves.toBeDefined();
+    expect(await store.countOrgsWithRecords()).toBeGreaterThanOrEqual(2);
   });
 });

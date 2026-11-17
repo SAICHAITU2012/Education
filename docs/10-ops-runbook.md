@@ -24,6 +24,7 @@ Everyday operational procedures. Companion: [08-architecture.md](08-architecture
 | `AUTH_OTP_RATE_PER_MINUTE` | `10` | Per-IP cap on OTP requests/min (raise on NAT'd school networks) |
 | `OTP_TRANSPORT` | `console` | Local dev: the code prints to the server log. It never appears in API responses. SMS gateway = M3 |
 | `AUTH_DATA_FILE` | `data/abhyas-auth.json` | Auth state path for the JSON driver (hashed OTPs, phone links) |
+| `DEFAULT_ORG_ID` | `org_pilot` | Org new accounts join (server-assigned at sign-up; ops-managed). Legacy pre-tenancy data lives in `org_legacy_pilot` and is never a default |
 | `ALLOWED_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | CORS allowlist (comma-separated); the server's own origin is always allowed |
 | `TRUST_PROXY` | *(off)* | Set when behind a reverse proxy: `true`, a hop count (`1`), or an IP/subnet list — enables correct per-IP rate limits |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` (structured JSON on stdout) |
@@ -60,7 +61,24 @@ docker exec $(docker compose ps -q db) \
 Migrations run at boot on the Postgres driver (single-process pilot); the
 `db_migrated` log event confirms the applied revision folder. The JSON→Postgres
 backfill is `npm run import:pg` (idempotent upserts, teachers before records —
-the schema rejects orphaned attempt records).
+the schema rejects orphaned attempt records). Imported teachers join the
+`org_legacy_pilot` org (M2-C3) — never visible to newer tenants.
+
+## Organisations (M2-C3)
+
+Orgs are **ops-created** — there is no public onboarding API:
+
+```bash
+npm run orgs -- create org_district_7 "District 7 pilot"
+npm run orgs -- assign <teacherId> org_district_7
+npm run orgs -- resolve <teacherId>
+npm run orgs -- list
+```
+
+Every teacher belongs to exactly one org. New sign-ups join `DEFAULT_ORG_ID`
+automatically; re-assignment is an ops action. Tenant isolation is enforced in
+the storage layer (`forTenant` views) — see docs/11-tenancy-design.md for the
+model, migration and rollback notes.
 
 **Restore drill (run after every backup-configuration change):**
 

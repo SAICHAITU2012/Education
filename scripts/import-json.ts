@@ -3,14 +3,16 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadEnvFile } from '../src/server/env.js';
 import { createPgStore } from '../src/server/pg/store.js';
+import { LEGACY_ORG_ID } from '../src/server/storage.js';
 import type { AttemptRecord, TeacherState } from '../src/core/types.js';
 
 /**
  * One-shot importer: JSON store file → PostgreSQL.
  *
  * Usage: npm run import:pg [-- path/to/abhyas.json]
- * Requires STORE_DRIVER's counterpart env: DATABASE_URL.
- * Idempotent — safe to re-run (rows are upserted by primary key).
+ * Requires DATABASE_URL. Idempotent — safe to re-run (rows are upserted).
+ * Imported (pre-tenancy) teachers are assigned the designated legacy org —
+ * they are never exposed to accounts created after tenancy (M2-C3).
  */
 loadEnvFile();
 
@@ -38,6 +40,7 @@ try {
   let teacherSeq = 0;
   for (const id of teacherIds) {
     await store.upsertTeacher(raw.teachers![id]!);
+    await store.assignTeacher(id, LEGACY_ORG_ID);
     teacherSeq++;
     if (teacherSeq % 100 === 0) console.log(`[import] teachers ${teacherSeq}/${teacherIds.length}`);
   }

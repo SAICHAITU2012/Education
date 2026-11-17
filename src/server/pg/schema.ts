@@ -35,6 +35,24 @@ export const attemptRecords = pgTable(
 );
 
 /**
+ * Org registry (M2-C3, docs/11-tenancy-design.md). Exactly one org per
+ * teacher — `teacher_id` is the primary key, so multi-org membership is
+ * structurally impossible. Migration 0002 back-fills every existing teacher
+ * into `org_legacy_pilot`.
+ */
+export const orgs = pgTable('orgs', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const teacherOrgs = pgTable('teacher_orgs', {
+  teacherId: text('teacher_id').primaryKey(),
+  orgId: text('org_id').notNull(),
+  joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
  * Auth state (M2-C2). Append-only OTP history: one row per request so the
  * per-phone cooldown/window caps are plain SQL counts; verification always
  * uses the newest row and consumes it on success. Codes live only as hashes.

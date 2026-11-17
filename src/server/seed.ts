@@ -171,6 +171,8 @@ export async function seed(options: SeedOptions = {}): Promise<{ teachers: numbe
       state = applyAttempt(state, record, scenario.level, createdAt.toISOString());
     }
     await store.upsertTeacher(state);
+    // Synthetic demo cohort lives in the default pilot org (M2-C3).
+    await store.assignTeacher(teacherId, process.env.DEFAULT_ORG_ID ?? 'org_pilot');
   }
 
   await store.close();

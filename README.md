@@ -84,6 +84,17 @@ lockout, replay-consumed codes (hashed at rest), per-IP rate limiting, and
 cross-account access returns 403. The PWA login UI lands with M5; otp mode
 today serves API clients and pilot tooling.
 
+### Multi-tenancy
+
+Organisations are ops-created (`npm run orgs -- create|assign|resolve|list`);
+every teacher belongs to exactly one org and new sign-ups join `DEFAULT_ORG_ID`
+automatically. Isolation is enforced **in the storage layer** — `forTenant`
+views filter every teacher/record query (fail-closed: foreign ids are
+not-found, never revealed) — and cohort analytics are org-scoped. Pre-tenancy
+data is migrated into the designated `org_legacy_pilot` org. See
+[docs/11-tenancy-design.md](docs/11-tenancy-design.md); the two-organisation
+isolation exit test lives in `tests/tenancy.test.ts`.
+
 ### Optional cloud models
 
 No API key is needed — the deterministic engine runs the full loop. To use a

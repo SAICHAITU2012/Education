@@ -58,6 +58,23 @@ export class Orchestrator {
     return this.content;
   }
 
+  /**
+   * Tenant-scoped view for one request (M2-C3, docs/11 §4): shares the
+   * session map and content/LLM with this orchestrator, but routes every
+   * store access through the fail-closed tenant view — org filtering happens
+   * inside the storage layer, not in route code.
+   */
+  inTenant(orgId: string): Orchestrator {
+    const view = Object.create(this);
+    Object.defineProperty(view, 'store', {
+      value: this.store.forTenant(orgId),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    });
+    return view as Orchestrator;
+  }
+
   /* ------------------------------------------------------------------ */
   /* Teachers & profiles                                                */
   /* ------------------------------------------------------------------ */

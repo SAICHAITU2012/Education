@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
-import express, { type Express } from 'express';
+import express, { type Express, type Request } from 'express';
 import type { CohortResponse, ContentPayload, HealthPayload } from '../shared/api.js';
+import type { AttemptRecord } from '../core/types.js';
 import { buildCohort } from './privacy.js';
+import { log } from './logger.js';
 import {
   asyncHandler,
   attemptIdSchema,
@@ -55,6 +57,40 @@ export function createApp(deps: AppDeps): Express {
   }
   const orchestrator = new Orchestrator(store, content, llm, deps.now);
   const app = express();
+
+  /** Default org for brand-new accounts (server-side; ops-tunable). */
+  const defaultOrgId = (): string => process.env.DEFAULT_ORG_ID ?? 'org_pilot';
+
+  /**
+   * Verified identity → org → fail-closed tenant-scoped orchestrator/store
+   * (M2-C3, docs/11 §3–§4). The tenant is NEVER read from a client parameter.
+   *
+   * `uuidParamTeacherId` preserves V0 semantics for teacher-param routes in
+   * uuid mode: the validated URL param IS the identity (no header required —
+   * pre-tenancy behaviour). otp mode always resolves from the bearer token.
+   * uuid mode auto-assigns unassigned (brand-new) teachers to the default
+   * org — the legacy tier is single-org by policy. otp mode fails closed: a
+   * token whose teacher has no org means corruption, not an open door.
+   */
+  async function tenantFor(
+    req: Request,
+    uuidParamTeacherId?: string,
+  ): Promise<{ teacherId: string; orgId: string; orch: Orchestrator; scoped: StorageAdapter }> {
+    const teacherId =
+      auth.mode === 'uuid' && uuidParamTeacherId !== undefined
+        ? uuidParamTeacherId
+        : readTeacherIdentity(req, auth);
+    let orgId = await store.resolveOrg(teacherId);
+    if (!orgId && auth.mode === 'uuid') {
+      orgId = defaultOrgId();
+      await store.assignTeacher(teacherId, orgId);
+    }
+    if (!orgId) {
+      log.warn('tenant_unassigned', { teacherId });
+      throw new HttpError(403, 'tenant_unassigned', 'This account is not attached to an organisation yet.');
+    }
+    return { teacherId, orgId, orch: orchestrator.inTenant(orgId), scoped: store.forTenant(orgId) };
+  }
 
   app.disable('x-powered-by');
   applyTrustProxy(app);
@@ -110,8 +146,10 @@ export function createApp(deps: AppDeps): Express {
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
       assertTeacherOwnership(req, auth, teacherId);
+      // uuid-mode V0 semantics: the URL param IS the identity (no header needed).
+      const tenant = await tenantFor(req, teacherId);
       const body = profileSchema.parse(req.body);
-      const state = await orchestrator.upsertProfile(teacherId, body);
+      const state = await tenant.orch.upsertProfile(teacherId, body);
       res.json({ state });
     }),
   );
@@ -121,7 +159,9 @@ export function createApp(deps: AppDeps): Express {
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
       assertTeacherOwnership(req, auth, teacherId);
-      res.json(await orchestrator.state(teacherId));
+      // uuid-mode V0 semantics: the URL param IS the identity (no header needed).
+      const tenant = await tenantFor(req, teacherId);
+      res.json(await tenant.orch.state(teacherId));
     }),
   );
 
@@ -130,12 +170,14 @@ export function createApp(deps: AppDeps): Express {
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
       assertTeacherOwnership(req, auth, teacherId);
-      const state = await orchestrator.requireTeacher(teacherId);
+      // uuid-mode V0 semantics: the URL param IS the identity (no header needed).
+      const tenant = await tenantFor(req, teacherId);
+      const state = await tenant.orch.requireTeacher(teacherId);
       res.json({
         exportedAt: (deps.now?.() ?? new Date()).toISOString(),
         profile: state.profile,
         state,
-        attempts: await store.listRecords(teacherId),
+        attempts: await tenant.scoped.listRecords(teacherId),
       });
     }),
   );
@@ -146,7 +188,9 @@ export function createApp(deps: AppDeps): Express {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
       const attemptId = attemptIdSchema.parse(req.params.attemptId);
       assertTeacherOwnership(req, auth, teacherId);
-      const record = await store.getRecord(attemptId);
+      // uuid-mode V0 semantics: the URL param IS the identity (no header needed).
+      const tenant = await tenantFor(req, teacherId);
+      const record = await tenant.scoped.getRecord(attemptId);
       if (!record || record.attempt.teacherId !== teacherId) {
         throw new HttpError(404, 'attempt_not_found', 'No such attempt for this device.');
       }
@@ -159,7 +203,9 @@ export function createApp(deps: AppDeps): Express {
     asyncHandler(async (req, res) => {
       const teacherId = teacherIdSchema.parse(req.params.teacherId);
       assertTeacherOwnership(req, auth, teacherId);
-      const removed = await orchestrator.deleteTeacher(teacherId);
+      // uuid-mode V0 semantics: the URL param IS the identity (no header needed).
+      const tenant = await tenantFor(req, teacherId);
+      const removed = await tenant.orch.deleteTeacher(teacherId);
       res.json({ deleted: true, ...removed });
     }),
   );
@@ -172,9 +218,9 @@ export function createApp(deps: AppDeps): Express {
     '/api/sessions',
     mlLimiter,
     asyncHandler(async (req, res) => {
-      const teacherId = readTeacherIdentity(req, auth);
+      const tenant = await tenantFor(req);
       const body = startSessionSchema.parse(req.body ?? {});
-      res.status(201).json(await orchestrator.startSession(teacherId, body));
+      res.status(201).json(await tenant.orch.startSession(tenant.teacherId, body));
     }),
   );
 
@@ -182,15 +228,15 @@ export function createApp(deps: AppDeps): Express {
     '/api/sessions/:sessionId/turns',
     mlLimiter,
     asyncHandler(async (req, res) => {
-      const teacherId = readTeacherIdentity(req, auth);
       const sessionId = String(req.params.sessionId);
       if (!/^s_[A-Za-z0-9-]{8,80}$/.test(sessionId)) {
         throw new HttpError(400, 'invalid_session', 'Invalid session id.');
       }
       const body = turnRequestSchema.parse(req.body);
-      const result = await orchestrator.submitTurn(
+      const tenant = await tenantFor(req);
+      const result = await tenant.orch.submitTurn(
         sessionId,
-        readTeacherIdentity(req, auth),
+        tenant.teacherId,
         body.text,
         body.transport ?? 'voice',
       );
@@ -202,13 +248,13 @@ export function createApp(deps: AppDeps): Express {
     '/api/sessions/:sessionId/score',
     mlLimiter,
     asyncHandler(async (req, res) => {
-      const teacherId = readTeacherIdentity(req, auth);
       const sessionId = String(req.params.sessionId);
       if (!/^s_[A-Za-z0-9-]{8,80}$/.test(sessionId)) {
         throw new HttpError(400, 'invalid_session', 'Invalid session id.');
       }
       const body = scoreRequestSchema.parse(req.body);
-      res.json(await orchestrator.scoreSession(sessionId, teacherId, body));
+      const tenant = await tenantFor(req);
+      res.json(await tenant.orch.scoreSession(sessionId, tenant.teacherId, body));
     }),
   );
 
@@ -216,9 +262,9 @@ export function createApp(deps: AppDeps): Express {
     '/api/sync',
     mlLimiter,
     asyncHandler(async (req, res) => {
-      const teacherId = readTeacherIdentity(req, auth);
       const body = syncRequestSchema.parse(req.body);
-      res.json(await orchestrator.sync(teacherId, body.attempts));
+      const tenant = await tenantFor(req);
+      res.json(await tenant.orch.sync(tenant.teacherId, body.attempts));
     }),
   );
 
@@ -227,19 +273,56 @@ export function createApp(deps: AppDeps): Express {
   /* ------------------------------------------------------------------ */
 
   if (deps.auth) {
-    registerAuthRoutes(app, auth);
+    registerAuthRoutes(app, auth, {
+      // Brand-new accounts join the default pilot org at mint time (server-side).
+      assignDefaultOrg: async (teacherId: string) => {
+        await store.assignTeacher(teacherId, defaultOrgId());
+      },
+    });
   }
 
   /* ------------------------------------------------------------------ */
-  /* Privacy-preserving cohort analytics                                */
+  /* Privacy-preserving cohort analytics (tenant-scoped, M2-C3)          */
+  /*                                                                     */
+  /* With identity: always the caller's org. Anonymous (the PWA's legacy  */
+  /* demo path): allowed only while the data spans a single org — multi  */
+  /* -org data is never served without identity (fail-closed).           */
   /* ------------------------------------------------------------------ */
+
+  /**
+   * Identity-OPTIONAL org resolution for the cohort route: resolves the org
+   * when a valid identity is present, otherwise returns undefined (the
+   * caller decides the anonymous policy). Invalid identities still fail.
+   */
+  async function tryOrgFromRequest(req: Request): Promise<{ teacherId: string; orgId: string } | undefined> {
+    const header = req.header('authorization');
+    const uuidHeader = req.header('x-teacher-id');
+    if (auth.mode === 'otp' && !header && !uuidHeader) return undefined;
+    if (auth.mode === 'uuid' && !header && !uuidHeader) return undefined;
+    const teacherId = readTeacherIdentity(req, auth);
+    const orgId = await store.resolveOrg(teacherId);
+    return orgId ? { teacherId, orgId } : undefined;
+  }
 
   app.get(
     '/api/cohort',
     asyncHandler(async (req, res) => {
       const k = clampInt(req.query.k, 2, 50, 5);
       const weeks = clampInt(req.query.weeks, 1, 52, 8);
-      const dashboard = buildCohort(await store.allRecords(), {
+      const org = await tryOrgFromRequest(req);
+      let records: AttemptRecord[];
+      if (org) {
+        records = await store.forTenant(org.orgId).allRecords();
+      } else if (auth.mode === 'otp') {
+        throw new HttpError(401, 'missing_token', 'Sign in to view your organisation cohort trends.');
+      } else {
+        const orgCount = await store.countOrgsWithRecords();
+        if (orgCount > 1) {
+          throw new HttpError(401, 'identity_required', 'Sign in to view your organisation cohort trends.');
+        }
+        records = await store.allRecords();
+      }
+      const dashboard = buildCohort(records, {
         k,
         weeks,
         minTeachers: Math.max(2, Math.min(5, Math.ceil(k / 2) + 1)),
